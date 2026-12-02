@@ -7,24 +7,30 @@
 pub mod auth;
 pub mod config;
 pub mod health;
+pub mod redact;
 pub mod registry;
 pub mod telemetry;
 
 use axum::Router;
+use redact::RedactionLevel;
 
 /// Opsi boot untuk satu service.
+#[derive(Default)]
 pub struct Boot {
     /// Nama service — masuk log dan laporan observability.
     pub service: String,
     /// Format log; biasanya `LogFormat::Pretty` di dev, `Json` di prod.
     pub log_format: telemetry::LogFormat,
+    /// Level redaksi log. Default [`RedactionLevel::Strict`] — fail-closed.
+    /// `None` hanya untuk dev; `None` di prod = log bocor.
+    pub redaction: RedactionLevel,
 }
 
 impl Boot {
     pub fn new(service: &str) -> Self {
         Self {
             service: service.to_string(),
-            log_format: telemetry::LogFormat::default(),
+            ..Default::default()
         }
     }
 
@@ -32,15 +38,21 @@ impl Boot {
         self.log_format = telemetry::LogFormat::Json;
         self
     }
+
+    pub fn redaction(mut self, level: RedactionLevel) -> Self {
+        self.redaction = level;
+        self
+    }
 }
 
-/// Boot service: init telemetry, lalu kembalikan router berisi route health.
+/// Boot service: init telemetry (dengan redaksi otomatis), lalu kembalikan
+/// router berisi route health.
 ///
 /// Consumer meng-merge route sendiri ke hasilnya, memasang `auth::jwt_middleware`
 /// bila butuh identitas, lalu memanggil [`serve`]. Urutan wiring lengkap
 /// (config → telemetry → health → auth → registry) ada di `AGENTS.md` §4.
 pub fn boot(options: Boot) -> Router {
-    telemetry::init(&options.service, options.log_format);
+    telemetry::init(&options.service, options.log_format, options.redaction);
     health::router()
 }
 

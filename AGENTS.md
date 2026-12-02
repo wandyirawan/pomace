@@ -86,7 +86,8 @@ health dulu; sisanya di consumer):
 1. **config** — `required_env`/`optional_env` dari `pomace::config`; env wajib
    kosong = gagal sekarang.
 2. **telemetry** — `pomace::telemetry::init` sebelum jalur kode lain, supaya
-   error boot ikut tercatat. `pretty` di dev, JSON di prod.
+   error boot ikut tercatat. `pretty` di dev, JSON di prod. Redaksi otomatis
+   menyala default `strict` (lihat §5) — tidak perlu wiring tambahan.
 3. **health** — merge `pomace::health::router()` (`/healthz` + `/readyz`).
 4. **auth** — `AuthState::from_config` (fetch JWKS sekali saat boot), lalu
    pasang `jwt_middleware` pada route yang butuh identitas.
@@ -96,13 +97,45 @@ health dulu; sisanya di consumer):
 Consumer menyusun:
 
 ```rust
-let app = pomace::boot(Boot { service: "pome", log_format: LogFormat::Pretty })
+let app = pomace::boot(Boot { service: "pome", ..Default::default() })
     .merge(pome::routes())
     .layer(axum::middleware::from_fn_with_state(auth, pomace::auth::jwt_middleware));
 pomace::serve("0.0.0.0:4005", app).await?;
 ```
 
-## 5. Batas
+## 5. Redaksi log (`pomace::redact`)
+
+Aturan alur log ekosistem:
+
+- **Log first-party = file → Alloy → Loki; duku hanya untuk sumber untrusted.**
+  Service Rumman menulis lognya sendiri (sudah ter-redact) dan mengirimnya ke
+  Loki lewat Alloy. Engine duku tetap dipakai untuk log dari sumber untrusted
+  (chat pelanggan, payload marketplace), bukan untuk menggantikan jalur ini.
+- **Redaksi menyala default lewat `boot()`.** Setiap event yang lewat
+  `tracing` dirender oleh layer pomace: semua field string (message,
+  `context.*`, label, field bersarang, elemen array) discan rekursif SEBELUM
+  baris ditulis — service tidak bisa lupa mem-redact.
+- **Level:**
+
+  | Level | Isi | Pakai di |
+  |---|---|---|
+  | `strict` (default) | semua rule regex + field mask (`password`, `token`, `secret`, `cvv`, … → `***REDACTED***`) | dev & prod |
+  | `trusted` | field mask saja — pengirim dianggap sudah menyaring message | opsional |
+  | `none` | tanpa redaksi | dev saja, **jangan prod** |
+
+- **Konfigurasi (env, dibaca saat boot; invalid = mati di boot):**
+  - `REDACTION_LEVEL` = `strict|trusted|none`, default `strict`. Level di
+    `Boot::redaction()` menang atas env ini.
+  - `REDACTION_CONFIG` = path file JSON atau JSON inline (mulai `{`) berisi
+    `{"rules": [{"name","pattern","replace","exceptions"}], "field_mask": []}`.
+    Kosong = rule bawaan (port `redaction.yaml` duku: email, JWT/Bearer,
+    api key, phone ID, NIK, NPWP, kartu kredit + field mask).
+  - Untuk payload non-tracing (emit event, kirim ke luar) panggil sendiri:
+    `Redactor::from_env()?` lalu `redactor.redact_value(&mut value, "")`.
+- Rule adalah data (serde), bukan business logic: tidak ada konstanta domain
+  di pomace — pattern diberikan oleh config/service.
+
+## 6. Batas
 
 - Jangan taruh business logic di pomace. Punya sendiri? Salak, duku, orange,
   lime — pomace bukan tempatnya.

@@ -12,6 +12,9 @@ Isinya hal-hal yang selalu ditulis ulang tiap bikin service baru:
 - **auth** — middleware JWT (RS256 + JWKS) yang diekstrak dari granate,
   pola auth sanca
 - **registry** — skeleton registry route → permission, fail-closed ala RBAC sanca
+- **redact** — redaksi log otomatis (port engine duku): semua nilai string
+  di event tracing di-scan rekursif sebelum ditulis; level
+  `strict|trusted|none`, default `strict` via `boot()`
 
 ## Sketsa pemakaian
 
@@ -22,7 +25,7 @@ use pomace::{boot, serve, auth::{AuthConfig, AuthState}};
 async fn main() -> anyhow::Result<()> {
     let auth = AuthState::from_config(AuthConfig::from_env()?).await?;
 
-    let app = boot(Boot { service: "pome", log_format: LogFormat::from_env() })
+    let app = boot(Boot { service: "pome", ..Default::default() })
         .merge(pome::routes())
         .layer(axum::middleware::from_fn_with_state(
             auth, pomace::auth::jwt_middleware,
