@@ -1,0 +1,112 @@
+# AGENTS.md — Pomace (kit service Rumman · Rust, lib-only)
+
+Dokumen ini sumber kebenaran pomace. Baca utuh sebelum menulis kode.
+
+---
+
+## 1. Tujuan kit + prinsip
+
+Pomace = ampas perasan buah. Setiap service Rumman (duku, salak, orange, lime,
+dst) memeras pomace yang sama sebagai bahan dasar: config, telemetry, health,
+auth, registry — hal yang tadinya ditulis ulang di granate, salak, dan
+sejenisnya.
+
+Prinsip yang tidak bisa ditawar:
+
+1. **Tidak ada business logic di pomace.** Pomace tidak tahu apa itu produk,
+   order, pembayaran, atau marketplace. Kalau sebuah konstanta menyebut domain
+   bisnis, itu salah tempat.
+2. **Fail-closed.** Route yang tidak terdaftar di registry ditolak (bukan
+   dilewati). Permission yang tidak deklarasikan = route tertutup. Env wajib
+   yang kosong = proses mati di boot, bukan error di tengah request pertama.
+3. **Satu tempat untuk auth.** Verifikasi JWT ada di sini saja. Service lain
+   tidak menulis ulang parsing JWKS, refresh `kid`, atau deserializer role.
+4. **DB-free.** Pomace tidak boleh punya dependency database. Service yang
+   butuh pool menyambungnya sendiri; pomace hanya menyediakan wiring non-DB.
+5. **Rust tanpa kejutan.** Lib crate (tanpa binari), API kecil, error yang
+   bisa di-`?`-kan, dan dependency seminimal mungkin.
+
+## 2. Kontrak JWT ekosistem
+
+Diverifikasi JWT harus identik di semua service. Kontrak:
+
+- **Algoritma RS256**, kunci publik didapat dari JWKS IAM (sanca / penerus
+  Mangosteen) di `GET /.well-known/jwks.json`.
+- **`kid` wajib** di header token. Token tanpa `kid` ditolak; `kid` yang tidak
+  ada di cache JWKS memicu refresh sekali, lalu ditolak kalau tetap tidak ada —
+  jadi rotasi key di IAM tidak memaksa restart service.
+- **`aud` = app slug dari sanca.** Nilai aud wajib ada; kalau
+  `IAM_JWT_AUDIENCE` diset, nilainya juga dicek. Token lintas app bukan milik
+  route ini.
+- **`iss` opsional** — dicek hanya kalau `IAM_JWT_ISSUER` diset.
+- **`exp` dan `sub` selalu wajib.**
+- **`role` string-or-array.** Provider lama (Mangosteen) mengirim string
+  tunggal, sanca mengirim array; string kosong/null/absen = tanpa role.
+  Semua dinormalisasi ke `Vec<String>` lewat deserializer khusus — jangan
+  ubah semantik ini. Konteks: granate issue #9 mempopulerkan normalisasi ini
+  setelah token Mangosteen dan token sanca bertabrakan di granate.
+
+Env yang mengisi `AuthConfig`: `IAM_URL`, `IAM_JWKS_URL` (wajib),
+`IAM_JWT_ISSUER`, `IAM_JWT_AUDIENCE` (opsional), `MUTATING_ROLES`
+(default `admin,superadmin`; `["*"]` = semua role boleh mutasi).
+
+## 3. Kontrak event v0
+
+Pesan lintas service (di masa depan, lewat queue) mengikuti kontrak ini:
+
+- **Topik: `rumman.<domain>.<event>`** — contoh
+  `rumman.catalog.product_created`, `rumman.inventory.stock_low`.
+  Huruf kecil, snake_case untuk `<event>`, singular untuk `<domain>`.
+- **Envelope:**
+
+  ```json
+  {
+    "event_id": "<uuid v7>",
+    "occurred_at": "<RFC3339>",
+    "producer": "<app slug dari sanca>",
+    "data": { "...": "..." }
+  }
+  ```
+
+  Envelope tidak pernah berubah bentuk; isi `data` bebas milik domain.
+- **SKU immutable lowercase slug sebagai join key.** Katalog dan inventory
+  berhubungan lewat SKU — string lowercase, tanpa spasi, tidak pernah diubah
+  setelah dibuat. Join pakai SKU, bukan id internal (id boleh beda antar
+  service).
+
+Kontrak ini masih v0: belum ada transport resmi (NATS/kafka/apa pun). Yang
+sudah dikunci hanya bentuk topik dan envelope, supaya producer yang ditulis
+sekarang tidak perlu dimigrasi nanti.
+
+## 4. Checklist `boot()`
+
+Urutan wiring yang benar di setiap service (di pomace: config → telemetry →
+health dulu; sisanya di consumer):
+
+1. **config** — `required_env`/`optional_env` dari `pomace::config`; env wajib
+   kosong = gagal sekarang.
+2. **telemetry** — `pomace::telemetry::init` sebelum jalur kode lain, supaya
+   error boot ikut tercatat. `pretty` di dev, JSON di prod.
+3. **health** — merge `pomace::health::router()` (`/healthz` + `/readyz`).
+4. **auth** — `AuthState::from_config` (fetch JWKS sekali saat boot), lalu
+   pasang `jwt_middleware` pada route yang butuh identitas.
+5. **registry** — daftarkan route + permission di `pomace::registry` sebelum
+   route bisa di-hit; route tak terdaftar = tertutup.
+
+Consumer menyusun:
+
+```rust
+let app = pomace::boot(Boot { service: "pome", log_format: LogFormat::Pretty })
+    .merge(pome::routes())
+    .layer(axum::middleware::from_fn_with_state(auth, pomace::auth::jwt_middleware));
+pomace::serve("0.0.0.0:4005", app).await?;
+```
+
+## 5. Batas
+
+- Jangan taruh business logic di pomace. Punya sendiri? Salak, duku, orange,
+  lime — pomace bukan tempatnya.
+- Jangan tambah dependency database, ORM, atau template engine ke pomace.
+- Jangan duplikat kontrak JWT di service lain; import pomace.
+- Perubahan kontrak di dokumen ini wajib lewat PR dan disepakati, karena
+  semua saudara ikut menanggung.

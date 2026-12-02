@@ -1,0 +1,56 @@
+# Ampas yang jadi bahan dasar: kit service Rumman
+
+**pomace** = ampas perasan buah. Ampasnya apel, apel yang jadi sidu; ampasnya
+jeruk, jeruk yang jadi limau. Di ekosistem Rumman, pomace adalah ampasnya:
+bahan dasar yang diperas ulang oleh setiap service.
+
+Isinya hal-hal yang selalu ditulis ulang tiap bikin service baru:
+
+- **config** — baca env, fail-fast kalau yang wajib kosong
+- **telemetry** — init tracing, `pretty` di dev / JSON di prod
+- **health** — `/healthz` + `/readyz`, jadi pemisah route publik
+- **auth** — middleware JWT (RS256 + JWKS) yang diekstrak dari granate,
+  pola auth sanca
+- **registry** — skeleton registry route → permission, fail-closed ala RBAC sanca
+
+## Sketsa pemakaian
+
+```rust
+use pomace::{boot, serve, auth::{AuthConfig, AuthState}};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let auth = AuthState::from_config(AuthConfig::from_env()?).await?;
+
+    let app = boot(Boot { service: "pome", log_format: LogFormat::from_env() })
+        .merge(pome::routes())
+        .layer(axum::middleware::from_fn_with_state(
+            auth, pomace::auth::jwt_middleware,
+        ));
+
+    serve("0.0.0.0:4005", app).await
+}
+```
+
+## Status
+
+Ekstraksi dini dari **sanca** (config, telemetry, health, filosofi registry
+fail-closed) dan **granate** (middleware JWKS + Claims role fleksibel). API
+masih bisa berubah sebelum konsumen pertama (duku) menetap.
+
+## Saudara-saudaranya
+
+| Service | Isi |
+|---|---|
+| **sanca** | IAM — sumber JWKS, role, permission |
+| **granate** | media |
+| **pome** | katalog |
+| **salak** | inventory |
+| **orange** | order |
+| **lime** | pembayaran |
+| **duku** | layanan konsumen |
+| **jambu** | integrasi marketplace |
+
+## Lisensi
+
+Apache-2.0 — lihat [LICENSE](LICENSE).
