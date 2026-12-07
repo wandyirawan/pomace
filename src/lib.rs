@@ -1,11 +1,12 @@
 //! Pomace — kit service Rumman.
 //!
 //! Bahan dasar yang diperas ulang di setiap service: config fail-fast,
-//! telemetry, health, auth JWT dari sanca, dan registry route fail-closed.
-//! Kontrak ekosistem ada di `AGENTS.md`.
+//! telemetry, health, auth JWT dari sanca, registry route fail-closed, dan
+//! envelope event kontrak v0. Kontrak ekosistem ada di `AGENTS.md`.
 
 pub mod auth;
 pub mod config;
+pub mod events;
 pub mod health;
 pub mod redact;
 pub mod registry;

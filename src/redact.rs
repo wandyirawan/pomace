@@ -100,8 +100,18 @@ impl RedactionConfig {
                     "CARD_***",
                     &[],
                 ),
-                rule("credit_card_generic", r"\b(?:\d[ -]*?){13,16}\b", "CARD_***", &[]),
-                rule("nik", r"\b\d{16}\b", "NIK_***", &["ORD-", "SKU-", "INV-", "TRX-"]),
+                rule(
+                    "credit_card_generic",
+                    r"\b(?:\d[ -]*?){13,16}\b",
+                    "CARD_***",
+                    &[],
+                ),
+                rule(
+                    "nik",
+                    r"\b\d{16}\b",
+                    "NIK_***",
+                    &["ORD-", "SKU-", "INV-", "TRX-"],
+                ),
                 rule(
                     "npwp",
                     r"\b\d{2}\.\d{3}\.\d{3}\.\d-\d{3}\.\d{3}\b",
@@ -207,9 +217,8 @@ impl Redactor {
         let config = match non_empty_env("REDACTION_CONFIG") {
             None => RedactionConfig::strict_default(),
             Some(source) => {
-                let text = load_config_text(&source).with_context(|| {
-                    format!("REDACTION_CONFIG `{source}` tidak bisa dipakai")
-                })?;
+                let text = load_config_text(&source)
+                    .with_context(|| format!("REDACTION_CONFIG `{source}` tidak bisa dipakai"))?;
                 serde_json::from_str(&text)
                     .with_context(|| format!("REDACTION_CONFIG `{source}` bukan JSON valid"))?
             }
@@ -425,7 +434,10 @@ mod tests {
         let mut config = RedactionConfig::strict_default();
         config.rules.retain(|r| r.name == "nik");
         let nik_only = Redactor::new(config, RedactionLevel::Strict).unwrap();
-        assert_eq!(nik_only.redact_string("ref", "ORD-3210987654321098"), "ORD-3210987654321098");
+        assert_eq!(
+            nik_only.redact_string("ref", "ORD-3210987654321098"),
+            "ORD-3210987654321098"
+        );
         assert_eq!(nik_only.redact_string("ref", "3210987654321098"), "NIK_***");
     }
 
@@ -439,15 +451,27 @@ mod tests {
         )
         .unwrap();
         let redactor = Redactor::new(config, RedactionLevel::Strict).unwrap();
-        assert_eq!(redactor.redact_string("note", "nip 19800101"), "nip NIP_***");
+        assert_eq!(
+            redactor.redact_string("note", "nip 19800101"),
+            "nip NIP_***"
+        );
         assert_eq!(redactor.redact_string("ssn", "123"), REDACTED);
     }
 
     #[test]
     fn level_dari_string() {
-        assert_eq!("strict".parse::<RedactionLevel>().unwrap(), RedactionLevel::Strict);
-        assert_eq!("TRUSTED ".parse::<RedactionLevel>().unwrap(), RedactionLevel::Trusted);
-        assert_eq!("none".parse::<RedactionLevel>().unwrap(), RedactionLevel::None);
+        assert_eq!(
+            "strict".parse::<RedactionLevel>().unwrap(),
+            RedactionLevel::Strict
+        );
+        assert_eq!(
+            "TRUSTED ".parse::<RedactionLevel>().unwrap(),
+            RedactionLevel::Trusted
+        );
+        assert_eq!(
+            "none".parse::<RedactionLevel>().unwrap(),
+            RedactionLevel::None
+        );
         assert!("brutal".parse::<RedactionLevel>().is_err());
     }
 
@@ -456,6 +480,9 @@ mod tests {
         let redactor = strict();
         let mut event = json!({"count": 42, "ok": true, "ratio": 0.5, "null": null});
         assert!(!redactor.redact_value(&mut event, ""));
-        assert_eq!(event, json!({"count": 42, "ok": true, "ratio": 0.5, "null": null}));
+        assert_eq!(
+            event,
+            json!({"count": 42, "ok": true, "ratio": 0.5, "null": null})
+        );
     }
 }

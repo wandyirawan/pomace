@@ -17,6 +17,9 @@ Isinya hal-hal yang selalu ditulis ulang tiap bikin service baru:
 - **redact** — redaksi log otomatis (port engine duku): semua nilai string
   di event tracing di-scan rekursif sebelum ditulis; level
   `strict|trusted|none`, default `strict` via `boot()`
+- **events** — envelope kontrak v0 (`event_id` uuid v7, `occurred_at`
+  RFC3339, `producer`, `data`) + helper header `Nats-Msg-Id` untuk dedupe
+  JetStream. Tanpa NATS client: service yang menyambung sendiri.
 
 ## Sketsa pemakaian
 
@@ -35,6 +38,23 @@ async fn main() -> anyhow::Result<()> {
 
     serve("0.0.0.0:4005", app).await
 }
+```
+
+Emit event (bentuk envelope dari kit, isi `data` milik service):
+
+```rust
+use pomace::events::Envelope;
+
+let event = Envelope::new("pome", ProductCreated { sku: "apel-1".into() });
+let payload = serde_json::to_vec(&event)?;
+
+let mut headers = async_nats::HeaderMap::new();
+let (name, msg_id) = event.msg_id_header(); // "Nats-Msg-Id" + event_id
+headers.insert(name, msg_id);
+
+client
+    .publish_with_headers("rumman.catalog.product_created", headers, payload.into())
+    .await?;
 ```
 
 ## Status

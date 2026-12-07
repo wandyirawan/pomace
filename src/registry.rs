@@ -15,7 +15,7 @@ use axum::http::{Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 
-use crate::auth::{has_scope, Claims};
+use crate::auth::{Claims, has_scope};
 
 /// Definisi satu route di registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
