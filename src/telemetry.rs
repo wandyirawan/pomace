@@ -125,7 +125,8 @@ struct FieldCollector<'a> {
 
 impl FieldCollector<'_> {
     fn insert_number(&mut self, field: &Field, number: Number) {
-        self.map.insert(field.name().to_owned(), Value::Number(number));
+        self.map
+            .insert(field.name().to_owned(), Value::Number(number));
     }
 }
 

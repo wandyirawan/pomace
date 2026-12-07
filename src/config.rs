@@ -57,10 +57,7 @@ pub fn split_list(raw: &str) -> Vec<String> {
 /// Env opsional yang diparse ke tipe apa pun; kalau tidak diset, pakai
 /// default. Nilai yang ada tapi gagal diparse = error (fail-fast, bukan diam
 /// memakai default).
-pub fn parsed_env<T: FromStr>(
-    key: &str,
-    default: T,
-) -> Result<T, ConfigError> {
+pub fn parsed_env<T: FromStr>(key: &str, default: T) -> Result<T, ConfigError> {
     match optional_env(key) {
         None => Ok(default),
         Some(raw) => raw.parse::<T>().map_err(|_| ConfigError {
