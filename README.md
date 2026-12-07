@@ -1,5 +1,7 @@
 # Ampas yang jadi bahan dasar: kit service Rumman
 
+[![Powered by Rust](https://img.shields.io/badge/powered%20by-Rust-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+
 **pomace** = ampas perasan buah. Ampasnya apel, apel yang jadi sidu; ampasnya
 jeruk, jeruk yang jadi limau. Di ekosistem Rumman, pomace adalah ampasnya:
 bahan dasar yang diperas ulang oleh setiap service.
