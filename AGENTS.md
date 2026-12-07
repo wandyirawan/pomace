@@ -78,6 +78,21 @@ Kontrak ini masih v0: belum ada transport resmi (NATS/kafka/apa pun). Yang
 sudah dikunci hanya bentuk topik dan envelope, supaya producer yang ditulis
 sekarang tidak perlu dimigrasi nanti.
 
+**Implementasi kit (`pomace::events`).** Bentuk envelope hidup di
+`src/events.rs`; topik dan payload tetap milik service:
+
+```rust
+use pomace::events::Envelope;
+
+let event = Envelope::new("salak", StockChanged { .. }); // event_id uuid v7, occurred_at = now
+let (name, msg_id) = event.msg_id_header();              // ("Nats-Msg-Id", event_id)
+```
+
+Pomace tidak membawa NATS client: `msg_id_header()` hanya mengembalikan
+nama header + nilai untuk dimasukkan ke `HeaderMap` service. Producer yang
+punya waktu kejadian lebih otentik (baris movement, bukan `now()`) boleh
+mengisi `occurred_at`/`event_id` langsung; selebihnya pakai `new()`.
+
 ## 4. Checklist `boot()`
 
 Urutan wiring yang benar di setiap service (di pomace: config → telemetry →
