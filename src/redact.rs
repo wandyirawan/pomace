@@ -403,6 +403,100 @@ mod tests {
         assert_eq!(event["context"]["labels"][0], "wilayah-jakarta");
     }
 
+    /// Jalur layer telemetry: `redact_map` atas bentuk event duku (message +
+    /// `context.*` + label) — email di label array maupun di field bersarang
+    /// harus kena rule strict, bukan hanya di message.
+    #[test]
+    fn email_di_context_dan_label_ter_redact() {
+        let redactor = strict();
+        let map = json!({
+            "message": "pesan masuk",
+            "context": {
+                "labels": ["prioritas", "dari budi@example.com"],
+                "contact": { "email": "sari@example.com" },
+                "note": "balas ke sari@example.com secepatnya",
+            },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let out = redactor.redact_map(&map);
+        assert_eq!(out["context"]["labels"][1], "dari ***@***");
+        assert_eq!(out["context"]["contact"]["email"], "***@***");
+        assert_eq!(out["context"]["note"], "balas ke ***@*** secepatnya");
+        // Nilai bersih tidak berubah.
+        assert_eq!(out["context"]["labels"][0], "prioritas");
+        assert_eq!(out["message"], "pesan masuk");
+    }
+
+    /// Token pada field bersarang kena field mask tanpa peduli huruf besar
+    /// kecil, termasuk elemen array di bawah field `token` (elemen array
+    /// mewarisi nama field induknya).
+    #[test]
+    fn token_bersarang_case_insensitive_ter_mask() {
+        let redactor = strict();
+        let mut event = json!({
+            "context": {
+                "auth": { "Token": "abc123", "nested": { "API_KEY": "xyz-789" } },
+                "token": ["t-1", "t-2"],
+            },
+            "message": "Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+        });
+        assert!(redactor.redact_value(&mut event, ""));
+        assert_eq!(event["context"]["auth"]["Token"], REDACTED);
+        assert_eq!(event["context"]["auth"]["nested"]["API_KEY"], REDACTED);
+        assert_eq!(event["context"]["token"][0], REDACTED);
+        assert_eq!(event["context"]["token"][1], REDACTED);
+        // String bearer di message tetap kena rule JWT strict.
+        assert_eq!(event["message"], "Bearer TOKEN_***");
+    }
+
+    /// Password bersarang — sebagai nilai field maupun elemen array di
+    /// bawah field `password` — seluruhnya diganti token redaksi.
+    #[test]
+    fn password_bersarang_dan_array_ter_mask() {
+        let redactor = strict();
+        let mut event = json!({
+            "context": {
+                "credentials": { "password": "super-ampat" },
+                "password": ["rahasia-1", "rahasia-2"],
+            }
+        });
+        assert!(redactor.redact_value(&mut event, ""));
+        assert_eq!(event["context"]["credentials"]["password"], REDACTED);
+        assert_eq!(event["context"]["password"][0], REDACTED);
+        assert_eq!(event["context"]["password"][1], REDACTED);
+    }
+
+    /// Level berlaku rekursif juga: `trusted` hanya mem-mask field di
+    /// kedalaman berapa pun (rule teks dilewati), `none` tidak menyentuh
+    /// apa pun — termasuk yang seharusnya ter-mask di strict/trusted.
+    #[test]
+    fn level_trusted_dan_none_berlaku_rekursif() {
+        let event = || {
+            json!({
+                "message": "email: budi@example.com",
+                "context": { "user": { "email": "budi@example.com", "password": "x" } },
+            })
+        };
+
+        let trusted = Redactor::default_rumman(RedactionLevel::Trusted).unwrap();
+        let mut trusted_event = event();
+        assert!(trusted.redact_value(&mut trusted_event, ""));
+        assert_eq!(trusted_event["message"], "email: budi@example.com");
+        assert_eq!(
+            trusted_event["context"]["user"]["email"],
+            "budi@example.com"
+        );
+        assert_eq!(trusted_event["context"]["user"]["password"], REDACTED);
+
+        let none = Redactor::default_rumman(RedactionLevel::None).unwrap();
+        let mut none_event = event();
+        assert!(!none.redact_value(&mut none_event, ""));
+        assert_eq!(none_event, event());
+    }
+
     #[test]
     fn level_trusted_hanya_field_mask() {
         let redactor = Redactor::default_rumman(RedactionLevel::Trusted).unwrap();
