@@ -43,7 +43,7 @@ jobs:
         run: cargo test --doc
 
   msrv:
-    name: Test di MSRV 1.89 (floor aktual: uuid 1.29.x)
+    name: Test di MSRV 1.89 (floor aktual uuid 1.29.x)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
