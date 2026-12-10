@@ -1,5 +1,6 @@
 # Ampas yang jadi bahan dasar: kit service Rumman
 
+[![CI](https://github.com/wandyirawan/pomace/actions/workflows/ci.yml/badge.svg)](https://github.com/wandyirawan/pomace/actions/workflows/ci.yml)
 [![Powered by Rust](https://img.shields.io/badge/powered%20by-Rust-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 
 **pomace** = ampas perasan buah. Ampasnya apel, apel yang jadi sidu; ampasnya
