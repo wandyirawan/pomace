@@ -2,7 +2,9 @@
 name = "pomace"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# Floor aktual = MSRV `uuid` 1.29.x (1.89) yang dipin mengikuti sanca/salak.
+# 1.85 tidak tercapai tanpa melonggarkan pin itu — lihat komentar refs #6.
+rust-version = "1.89.0"
 description = "Rumman service kit — config, telemetry, health, sanca-auth middleware, route registry"
 license = "Apache-2.0"
 

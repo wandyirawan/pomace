@@ -466,3 +466,187 @@ async fn exp_dan_sub_tetap_wajib_saat_aud_iss_bebas() {
     let (status, _) = hit(app, "/api/ping", Some(&tanpa_sub)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+// ---------------------------------------------------------------------------
+// refs #11 — celah conformance dari `fase1-fallback`: 403 role/scope,
+// request_id di app penuh, dan jalur from_config + JWKS HTTP sungguhan
+// ---------------------------------------------------------------------------
+
+/// Gate role (mutating + role bukan `MUTATING_ROLES`) → 403; gate scope
+/// (permission route tidak ada di klaim `scope`) → 403; keduanya lolos hanya
+/// kalau role dan scope benar.
+#[tokio::test]
+async fn role_salah_403_dan_scope_kurang_403() {
+    let app = consumer_app(); // mutating_roles = ["admin"], aud ter-set
+
+    // POST dengan role valid scope valid tapi role `staff` bukan role mutasi
+    // → 403, meskipun scope-nya sudah `thing:write`.
+    let role_salah = sign_claims(
+        Some(TEST_KID),
+        claims(json!("staff"), json!(["thing:write"])),
+    );
+    let (status, _, _) =
+        hit_full(app.clone(), Method::POST, "/api/things", Some(&role_salah)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Role boleh mutasi, scope tidak memuat permission route → 403 dari
+    // registry::enforce.
+    let scope_kurang = sign_claims(
+        Some(TEST_KID),
+        claims(json!(["admin"]), json!(["ping:read"])),
+    );
+    let (status, _, _) = hit_full(
+        app.clone(),
+        Method::POST,
+        "/api/things",
+        Some(&scope_kurang),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Route BACA juga kena gate scope: role apa pun boleh, scope kurang → 403.
+    let baca_scope_kurang = sign_claims(Some(TEST_KID), claims(json!("staff"), json!([])));
+    let (status, _, _) = hit_full(
+        app.clone(),
+        Method::GET,
+        "/api/ping",
+        Some(&baca_scope_kurang),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Kontrol positif: role + scope benar → 201 (bukan 403).
+    let ok = sign_claims(
+        Some(TEST_KID),
+        claims(json!(["admin"]), json!(["thing:write"])),
+    );
+    let (status, _, _) = hit_full(app, Method::POST, "/api/things", Some(&ok)).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+/// `request_id` + `http_trace` AKTIF di app consumer penuh → `x-request-id`
+/// muncul di response dan request ter-autentikasi tetap jalan normal.
+/// Batas perilaku yang diuji: layer boot membungkus route health; route API
+/// diklaim lewat wiring §4 (registry/auth), bukan layer boot — lihat
+/// komentar issue.
+#[tokio::test]
+async fn request_id_dan_http_trace_aktif_header_muncul() {
+    let app = app_with_boot(
+        auth_state(),
+        Boot::new("consumer-test").request_id(true).http_trace(true),
+    );
+
+    let (status, headers, _) = hit_full(app.clone(), Method::GET, "/healthz", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = headers
+        .get("x-request-id")
+        .expect("x-request-id harus ada saat request_id aktif")
+        .to_str()
+        .expect("header ascii")
+        .to_owned();
+    assert!(!id.is_empty());
+
+    // Dua request → dua id berbeda (di-generate per request, bukan statis).
+    let (status, headers2, _) = hit_full(app.clone(), Method::GET, "/healthz", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let id2 = headers2
+        .get("x-request-id")
+        .expect("x-request-id kedua")
+        .to_str()
+        .expect("header ascii");
+    assert_ne!(id, id2);
+
+    // http_trace aktif tidak mengganggu jalur auth: token valid tetap 200.
+    let token = sign_token(Some(TEST_KID), json!(["admin"]));
+    let (status, body) = hit(app, "/api/ping", Some(&token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "admin");
+}
+
+/// Stub JWKS di `127.0.0.1:0` dengan isi yang bisa diputar, meniru endpoint
+/// IAM `/.well-known/jwks.json`.
+async fn spawn_jwks(initial: Value) -> (Arc<RwLock<Value>>, String) {
+    let store = Arc::new(RwLock::new(initial));
+    let app = Router::new()
+        .route(
+            "/.well-known/jwks.json",
+            get(|State(store): State<Arc<RwLock<Value>>>| async move {
+                let body = store.read().expect("lock stub").clone();
+                Json(body)
+            }),
+        )
+        .with_state(store.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stub JWKS");
+    let addr = listener.local_addr().expect("addr stub");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("stub JWKS jalan");
+    });
+    (store, format!("http://{addr}"))
+}
+
+/// Jalur PENUH: `AuthState::from_config` fetch JWKS lewat HTTP lokal, cache
+/// `kid` dipakai, dan rotasi key (kid asing yang kemudian muncul di JWKS)
+/// terlayari lewat refresh — tanpa restart. `fetch_jwks` + `refresh_jwks`
+/// ikut teruji, bukan hanya injeksi state.
+#[tokio::test]
+async fn from_config_fetch_jwks_http_dan_rotasi_kid() {
+    // Stub hanya berisi kunci lama.
+    let lama: Value = serde_json::from_str(&jwks_json(&[TEST_KID])).expect("jwks lama valid");
+    let (store, base) = spawn_jwks(lama.clone()).await;
+
+    let auth = Arc::new(
+        AuthState::from_config(AuthConfig {
+            iam_url: base.clone(),
+            iam_jwks_url: format!("{base}/.well-known/jwks.json"),
+            jwt_issuer: None,
+            jwt_audience: Some(TEST_AUD.to_string()),
+            mutating_roles: vec!["admin".to_string()],
+        })
+        .await
+        .expect("from_config harus berhasil fetch JWKS stub"),
+    );
+    // Cache terisi dari HTTP, bukan injeksi manual.
+    assert_eq!(auth.jwks.read().expect("lock").keys.len(), 1);
+
+    let app = consumer_app_with(auth.clone());
+    let token_lama = sign_token(Some(TEST_KID), json!(["admin"]));
+    let (status, body) = hit(app.clone(), "/api/ping", Some(&token_lama)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "admin");
+
+    // Token dengan kid BELUM ADA di JWKS → refresh → tetap tidak ada → 401.
+    let token_baru = sign_claims(
+        Some("kid-rotasi"),
+        claims(json!(["admin"]), json!(["ping:read"])),
+    );
+    let (status, _) = hit(app.clone(), "/api/ping", Some(&token_baru)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // IAM merotasi key: kid-rotasi muncul di JWKS. Tanpa restart, middleware
+    // refresh cache dan token yang tadinya 401 kini lolos.
+    let baru: Value =
+        serde_json::from_str(&jwks_json(&[TEST_KID, "kid-rotasi"])).expect("jwks baru valid");
+    *store.write().expect("lock stub") = baru;
+
+    let (status, body) = hit(app, "/api/ping", Some(&token_baru)).await;
+    assert_eq!(status, StatusCode::OK, "kid hasil rotasi harus lolos");
+    assert_eq!(body, "admin");
+}
+
+/// Fail-closed boot: JWKS tidak terjangkau → `from_config` error, bukan
+/// state kosong yang melayani request pertama dengan 500.
+#[tokio::test]
+async fn from_config_gagal_fetch_jwks_harus_error() {
+    // Port 0 mustahil accept koneksi → reqwest gagal segera, tanpa jaringan.
+    let hasil = AuthState::from_config(AuthConfig {
+        iam_url: "http://127.0.0.1:0".to_string(),
+        iam_jwks_url: "http://127.0.0.1:0/.well-known/jwks.json".to_string(),
+        jwt_issuer: None,
+        jwt_audience: None,
+        mutating_roles: vec!["admin".to_string()],
+    })
+    .await;
+    assert!(hasil.is_err(), "fetch JWKS gagal harus bikin boot gagal");
+}

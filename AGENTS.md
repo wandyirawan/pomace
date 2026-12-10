@@ -217,10 +217,13 @@ versi crate asalnya. Upgrade `uuid`/`time` dalam major yang sama = minor
 pomace; naik major crate itu = major pomace, kecuali consumer hanya memakai
 tipe lewat re-export pomace (tetap diumumkan sebagai major agar aman).
 
-**MSRV:** `rust-version = "1.85"` di `Cargo.toml` (lantai edition 2024).
-MSRV tidak pernah diturunkan. Menaikkan MSRV hanya boleh di rilis minor
-dengan catatan di release notes, atau major bila digabung breaking change
-lain — tidak pernah diam-diam di patch.
+**MSRV:** `rust-version = "1.89.0"` di `Cargo.toml`. Angka ini BUKAN lantai
+edition 2024 (1.85) melainkan floor aktual dependency: `uuid` 1.29.x
+(pin ekosistem sanca/salak) menuntut rustc 1.89; `time`/`icu_*` ikut di
+bawahnya. Naik dari 1.85 → 1.89 diputuskan pra-1.0 saat CI matrix MSRV
+ditambahkan (refs #12 / #6). MSRV tidak pernah diturunkan. Menaikkan MSRV
+hanya boleh di rilis minor dengan catatan di release notes, atau major bila
+digabung breaking change lain — tidak pernah diam-diam di patch.
 
 **Semver setelah 1.0:**
 

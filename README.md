@@ -93,8 +93,8 @@ menetap" sudah tidak relevan — duku ditunda dan tidak lagi menggerbang
 pomace. Target 1.0 adalah fase pembekuan API + harness consumer ini,
 disusul tiket rilis tersendiri (di luar scope fase ini). Sampai tag 1.0
 terbit, API publik yang terdaftar di `AGENTS.md` §7 tidak diubah diam-diam,
-tetapi jaminan semver penuh baru berlaku sejak 1.0. MSRV: Rust 1.85
-(edition 2024).
+tetapi jaminan semver penuh baru berlaku sejak 1.0. MSRV: Rust 1.89
+(floor aktual: `uuid` 1.29.x; edition 2024 sendiri lantai 1.85).
 
 ## Saudara-saudaranya
 

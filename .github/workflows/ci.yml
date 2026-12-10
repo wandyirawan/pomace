@@ -41,3 +41,18 @@ jobs:
 
       - name: Doc-test
         run: cargo test --doc
+
+  msrv:
+    name: Test di MSRV 1.89 (floor aktual: uuid 1.29.x)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pasang toolchain 1.89.0 (MSRV terdeklarasi)
+        uses: dtolnay/rust-toolchain@1.89.0
+
+      - name: Cache target/ + registry
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build + test (resolver MSRV-aware sejak Cargo 1.84)
+        run: cargo test --all-targets
