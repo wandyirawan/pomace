@@ -248,20 +248,33 @@ pub fn role_allowed(auth_state: &AuthState, roles: &[String]) -> bool {
 
 /// Aturan validasi token mengikuti konfigurasi aplikasi.
 ///
-/// `exp` dan `sub` selalu wajib; `aud` wajib ada (nilai dicek kalau
-/// `IAM_JWT_AUDIENCE` diset); `iss` dicek kalau dikonfigurasi.
+/// `exp` dan `sub` selalu wajib; `aud` selalu wajib ADA (nilainya bebas kalau
+/// `IAM_JWT_AUDIENCE` tidak diset — `validate_aud` dimatikan, tapi klaim `aud`
+/// yang hilang tetap 401). Kalau `IAM_JWT_ISSUER` diset, `iss` wajib ada dan
+/// harus cocok; kalau tidak diset, `iss` apa pun (atau tanpa `iss`) lolos.
+/// Perilaku ini dibuktikan di `tests/consumer.rs` terhadap jsonwebtoken 9.
 fn validation_for(auth_state: &AuthState) -> Validation {
     let mut validation = Validation::new(jsonwebtoken::Algorithm::RS256);
-    validation.set_required_spec_claims(&["exp", "sub", "aud"]);
+    let mut required = vec!["exp", "sub", "aud"];
 
-    if let Some(audience) = auth_state.audience.as_deref() {
-        validation.set_audience(&[audience]);
+    match auth_state.audience.as_deref() {
+        Some(audience) => validation.set_audience(&[audience]),
+        // `None` = nilai bebas (AGENTS.md §2). Wajib mati: default
+        // jsonwebtoken `validate_aud = true` dengan `aud` tidak terisi
+        // menolak SEMUA token dengan InvalidAudience, padahal `aud` tetap
+        // diminta lewat required_spec_claims di atas.
+        None => validation.validate_aud = false,
     }
 
     if let Some(issuer) = auth_state.issuer.as_deref() {
         validation.set_issuer(&[issuer]);
+        // Fail-closed: kalau issuer dikonfigurasi, token tanpa klaim `iss`
+        // juga harus ditolak (secara default jsonwebtoken hanya mengecek
+        // `iss` yang ada).
+        required.push("iss");
     }
 
+    validation.set_required_spec_claims(&required);
     validation
 }
 

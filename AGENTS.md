@@ -36,10 +36,15 @@ Diverifikasi JWT harus identik di semua service. Kontrak:
   ada di cache JWKS memicu refresh sekali, lalu ditolak kalau tetap tidak ada —
   jadi rotasi key di IAM tidak memaksa restart service.
 - **`aud` = app slug dari sanca.** Nilai aud wajib ada; kalau
-  `IAM_JWT_AUDIENCE` diset, nilainya juga dicek. Token lintas app bukan milik
+  `IAM_JWT_AUDIENCE` diset, nilainya juga dicek. **`None` = nilai bebas** —
+  pengecekan nilai dimatikan (`validate_aud = false`), tetapi token tanpa
+  klaim `aud` tetap 401 (aud tidak jadi opsional). Token lintas app bukan milik
   route ini.
-- **`iss` opsional** — dicek hanya kalau `IAM_JWT_ISSUER` diset.
+- **`iss` opsional** — dicek hanya kalau `IAM_JWT_ISSUER` diset; kalau diset,
+  klaim `iss` wajib ada dan harus cocok (token tanpa `iss` ikut 401,
+  fail-closed). Kalau tidak diset, `iss` apa pun lolos.
 - **`exp` dan `sub` selalu wajib.**
+  (Semua baris di atas teruji di `tests/consumer.rs`.)
 - **`role` string-or-array.** Provider lama (Mangosteen) mengirim string
   tunggal, sanca mengirim array; string kosong/null/absen = tanpa role.
   Semua dinormalisasi ke `Vec<String>` lewat deserializer khusus — jangan

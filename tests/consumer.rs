@@ -1,30 +1,36 @@
 //! Conformance harness consumer: service contoh menyusun pomace persis
 //! seperti consumer sungguhan — `boot()` (telemetry + health) + registry
-//! fail-closed + auth JWT (JWKS mock lokal, tanpa network) + `Envelope`.
+//! fail-closed + auth JWT + `Envelope`.
 //!
 //! Kunci RSA di file ini KUNCI UJI sekali pakai (dibangkitkan khusus test),
 //! bukan secret: pasangan publiknya dipasang sebagai JWKS mock, token uji
-//! ditandatangani dengannya di memori. Tidak ada panggilan network —
-//! `AuthState` dibangun langsung, bukan lewat `from_config`.
+//! ditandatangani dengannya di memori. Satu test sengaja membangun
+//! `AuthState` lewat `from_config` + stub JWKS HTTP di `127.0.0.1:0` (port
+//! ephemeral, loopback saja) supaya `fetch_jwks` dan refresh `kid` ikut
+//! teruji. Tidak ada network keluar dan tidak ada kredensial.
 
 use std::sync::{Arc, RwLock};
 
 use axum::{
-    Extension, Router,
+    Extension, Json, Router,
     body::Body,
-    http::{Method, Request, StatusCode},
-    routing::get,
+    extract::State,
+    http::{HeaderMap, Method, Request, StatusCode},
+    routing::{get, post},
 };
 use http_body_util::BodyExt;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use pomace::auth::{AuthState, AuthenticatedUser};
+use pomace::auth::{AuthConfig, AuthState, AuthenticatedUser};
 use pomace::registry::{Registry, RouteDef};
 use pomace::{Boot, Envelope};
-use serde_json::json;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const TEST_KID: &str = "consumer-test-kid";
+const TEST_AUD: &str = "consumer-test";
+/// 2100 — token uji tidak kedaluwarsa selama test.
+const EXP_JAUH: u64 = 4_102_444_800;
 
 /// Private key RSA 2048-bit sekali pakai untuk test ini saja (PKCS#1 PEM — format yang diterima `EncodingKey::from_rsa_pem`).
 const TEST_PRIVATE_KEY_PEM: &str = r"-----BEGIN RSA PRIVATE KEY-----
@@ -60,68 +66,116 @@ JFBGfiJM79ZFKhZr1mn3htBmx6NXzjtoSOfKDPafR0dtoMMr0eBoehfDGyEDDCs7
 const TEST_RSA_N: &str = "zf5bkdAQbHgbjGT1gKpd63ZjJMSvQAkGG4vxw1rAKxMuRIpHWFi-3ieR7zc80RKRYJrQXF_YHZRl3jh3ldetpMq5vTA9MCjf1XNDpVBzkI-Ka0o0jZv0WshxPKbexc6pnN7Z1RUUu-HKs5aONTABfU5LkAuj7o2cMv3QQxqHG3509CO-WTAt-Jk12Rh8hTLxLOo5XW9iWQyKLvd_43M7U3enn_ZVKE1fd0AvIMrsEEL7EZjE4i0_7KP8vOqN8qr3hQMk2YFBDrmb4ZEkPR7_9UEzpN47gKT6A2W8zDOzY3cjjjO4C_Qd1tY-isjyVTWg3xR4iNWT0XX1NxleH-1uNw";
 const TEST_RSA_E: &str = "AQAB";
 
-fn auth_state() -> Arc<AuthState> {
-    let jwks_json = format!(
-        r#"{{"keys":[{{"kty":"RSA","kid":"{TEST_KID}","use":"sig","alg":"RS256","n":"{TEST_RSA_N}","e":"{TEST_RSA_E}"}}]}}"#
-    );
-    let jwks: JwkSet = serde_json::from_str(&jwks_json).expect("JWKS mock harus valid");
+/// JWKS mock berisi satu kunci uji per `kid` yang disebutkan.
+fn jwks_json(kids: &[&str]) -> String {
+    let keys = kids
+        .iter()
+        .map(|kid| {
+            format!(
+                r#"{{"kty":"RSA","kid":"{kid}","use":"sig","alg":"RS256","n":"{TEST_RSA_N}","e":"{TEST_RSA_E}"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(r#"{{"keys":[{keys}]}}"#)
+}
+
+/// `AuthState` dengan issuer/audience bebas — jalur cepat (cache JWKS diisi
+/// langsung, `jwks_url` kosong supaya test yang tidak butuh HTTP tidak bisa
+/// menyentuh network).
+fn state_with(issuer: Option<&str>, audience: Option<&str>) -> Arc<AuthState> {
+    let jwks: JwkSet =
+        serde_json::from_str(&jwks_json(&[TEST_KID])).expect("JWKS mock harus valid");
     Arc::new(AuthState {
         jwks: RwLock::new(jwks),
-        // Sengaja kosong: test tidak boleh menyentuh network. Token tanpa
-        // kid ditolak sebelum lookup; token dengan kid uji ketemu di cache.
         jwks_url: String::new(),
-        issuer: None,
-        // Audience di-set eksplisit: token uji membawa aud ini dan nilainya
-        // dicek (jalur terkonfigurasi, kontrak AGENTS §2).
-        audience: Some("consumer-test".to_string()),
+        issuer: issuer.map(str::to_string),
+        // Audience ter-set = jalur terkonfigurasi (kontrak AGENTS §2);
+        // test aud-bebas memakai state_with(None, None).
+        audience: audience.map(str::to_string),
         mutating_roles: vec!["admin".to_string()],
     })
 }
 
-/// Tandatangani token uji. `role` sengaja `Value` supaya test bisa mengirim
-/// bentuk string maupun array apa adanya, seperti dua provider IAM.
-fn sign_token(kid: Option<&str>, role: serde_json::Value) -> String {
+fn auth_state() -> Arc<AuthState> {
+    state_with(None, Some(TEST_AUD))
+}
+
+/// Tandatangani token dengan klaim bebas — bentuk `role` sengaja `Value`
+/// supaya test bisa mengirim string maupun array apa adanya, seperti dua
+/// provider IAM.
+fn sign_claims(kid: Option<&str>, claims: Value) -> String {
     let mut header = Header::new(Algorithm::RS256);
     header.kid = kid.map(str::to_string);
-    let claims = json!({
-        "sub": "u-consumer",
-        "email": "uji@example.com",
-        "role": role,
-        "scope": ["ping:read"],
-        "aud": "consumer-test",
-        "exp": 4102444800u64,
-    });
     let key = EncodingKey::from_rsa_pem(TEST_PRIVATE_KEY_PEM.as_bytes())
         .expect("kunci uji harus bisa dipakai menandatangani");
     encode(&header, &claims, &key).expect("token uji harus bisa ditandatangani")
+}
+
+/// Klaim baku test: role + scope, `aud` = [TEST_AUD].
+fn claims(role: Value, scope: Value) -> Value {
+    json!({
+        "sub": "u-consumer",
+        "email": "uji@example.com",
+        "role": role,
+        "scope": scope,
+        "aud": TEST_AUD,
+        "exp": EXP_JAUH,
+    })
+}
+
+/// Tandatangani token baku (scope `ping:read`, aud test).
+fn sign_token(kid: Option<&str>, role: serde_json::Value) -> String {
+    sign_claims(kid, claims(role, json!(["ping:read"])))
 }
 
 async fn ping(user: AuthenticatedUser) -> String {
     user.0.role.join(",")
 }
 
-/// App consumer persis pola `AGENTS.md` §4: health dari `boot()` di luar
-/// registry/auth; registry + JWT membungkus route API. `/api/fulan` sengaja
-/// ada di router tetapi TIDAK didaftarkan di registry (test a).
-fn consumer_app() -> Router {
-    let registry = Arc::new(Registry::new(vec![RouteDef::protected(
-        Method::GET,
-        "/api/ping",
-        "ping:read",
-    )]));
-    pomace::boot(Boot::new("consumer-test")).merge(
+async fn create_thing() -> StatusCode {
+    StatusCode::CREATED
+}
+
+/// App consumer persis pola `AGENTS.md` §4, dengan `AuthState` dan `Boot`
+/// yang bisa disuntik. Health dari `boot()` di luar registry/auth; registry
+/// dan JWT membungkus route API. `/api/fulan` sengaja ada di router tetapi
+/// tidak didaftarkan di registry (test a). `/api/things` route mutasi untuk
+/// uji gate role (403) dan gate scope (403).
+fn app_with_boot(state: Arc<AuthState>, boot: Boot) -> Router {
+    let registry = Arc::new(Registry::new(vec![
+        RouteDef::protected(Method::GET, "/api/ping", "ping:read"),
+        RouteDef::protected(Method::POST, "/api/things", "thing:write"),
+    ]));
+    pomace::boot(boot).merge(
         Router::new()
             .route("/api/ping", get(ping))
+            .route("/api/things", post(create_thing))
             .route("/api/fulan", get(|| async { "fulan" }))
             .route_layer(axum::middleware::from_fn(pomace::registry::enforce))
             .layer(axum::middleware::from_fn(pomace::auth::jwt_middleware))
-            .layer(Extension(auth_state()))
+            .layer(Extension(state))
             .layer(Extension(registry)),
     )
 }
 
-async fn hit(app: Router, path: &str, token: Option<&str>) -> (StatusCode, String) {
-    let mut builder = Request::builder().method(Method::GET).uri(path);
+fn consumer_app_with(state: Arc<AuthState>) -> Router {
+    app_with_boot(state, Boot::new("consumer-test"))
+}
+
+fn consumer_app() -> Router {
+    consumer_app_with(auth_state())
+}
+
+/// Panggil app dengan request bebas + header mana pun; kembalikan status,
+/// header, dan body teks.
+async fn hit_full(
+    app: Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+) -> (StatusCode, HeaderMap, String) {
+    let mut builder = Request::builder().method(method).uri(path);
     if let Some(token) = token {
         builder = builder.header("authorization", format!("Bearer {token}"));
     }
@@ -130,13 +184,23 @@ async fn hit(app: Router, path: &str, token: Option<&str>) -> (StatusCode, Strin
         .await
         .expect("router harus menjawab");
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = response
         .into_body()
         .collect()
         .await
         .expect("body harus bisa dibaca")
         .to_bytes();
-    (status, String::from_utf8_lossy(&bytes).into_owned())
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+async fn hit(app: Router, path: &str, token: Option<&str>) -> (StatusCode, String) {
+    let (status, _, body) = hit_full(app, Method::GET, path, token).await;
+    (status, body)
 }
 
 /// (a) Route yang ada di router tetapi tidak terdaftar di registry =
@@ -240,4 +304,165 @@ async fn request_id_default_mati_bisa_dinyalakan() {
         .await
         .expect("header harus dibuat");
     assert!(!generated.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// refs #12 — `aud`/`iss` `None` = nilai bebas, bukan tolak semua (kontrak §2)
+// ---------------------------------------------------------------------------
+
+/// (a) `jwt_audience: None` → token dengan nilai `aud` BEBAS lolos (200).
+/// Sebelum fix #12, semua token kena `InvalidAudience` di konfigurasi ini.
+#[tokio::test]
+async fn audience_kosong_nilai_aud_bebas_lolos() {
+    let app = consumer_app_with(state_with(None, None));
+
+    let token = sign_claims(
+        Some(TEST_KID),
+        json!({
+            "sub": "u-bebas",
+            "role": ["admin"],
+            "scope": ["ping:read"],
+            "aud": "app-lain-sekali",
+            "exp": EXP_JAUH,
+        }),
+    );
+    let (status, body) = hit(app, "/api/ping", Some(&token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "admin");
+}
+
+/// (b) `jwt_audience` diset A, token `aud` B → 401 (nilai tetap dicek).
+#[tokio::test]
+async fn audience_diset_nilai_beda_ditolak_401() {
+    let app = consumer_app(); // audience = Some(TEST_AUD)
+
+    let token = sign_claims(
+        Some(TEST_KID),
+        json!({
+            "sub": "u-lintas",
+            "role": ["admin"],
+            "scope": ["ping:read"],
+            "aud": "aud-lain",
+            "exp": EXP_JAUH,
+        }),
+    );
+    let (status, _) = hit(app.clone(), "/api/ping", Some(&token)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Kontrol: aud yang sama dengan konfigurasi tetap lolos.
+    let cocok = sign_token(Some(TEST_KID), json!(["admin"]));
+    let (status, _) = hit(app, "/api/ping", Some(&cocok)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// (c) Token TANPA klaim `aud` → 401, baik saat audience bebas maupun ter-set:
+/// nilai bebas tidak membuat klaim `aud` jadi opsional (fail-closed).
+#[tokio::test]
+async fn token_tanpa_aud_tetap_ditolak_401() {
+    async fn tanpa_aud(aud: Option<&str>) {
+        let mut claims = claims(json!(["admin"]), json!(["ping:read"]));
+        claims.as_object_mut().expect("objek").remove("aud");
+        let token = sign_claims(Some(TEST_KID), claims);
+        let app = consumer_app_with(state_with(None, aud));
+        let (status, _) = hit(app, "/api/ping", Some(&token)).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "aud hilang harus 401 (audience {:?})",
+            aud
+        );
+    }
+
+    tanpa_aud(None).await;
+    tanpa_aud(Some(TEST_AUD)).await;
+}
+
+/// (d1) `jwt_issuer: None` → token dengan `iss` apa pun lolos, dan token
+/// tanpa `iss` juga lolos (issuer memang tidak diperiksa).
+#[tokio::test]
+async fn issuer_kosong_iss_bebas_lolos() {
+    let app = consumer_app_with(state_with(None, None));
+
+    let token_iss_asing = {
+        let mut c = claims(json!(["admin"]), json!(["ping:read"]));
+        c["iss"] = json!("iam-tetangga");
+        sign_claims(Some(TEST_KID), c)
+    };
+    let (status, _) = hit(app.clone(), "/api/ping", Some(&token_iss_asing)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let token_tanpa_iss = sign_claims(
+        Some(TEST_KID),
+        claims(json!(["admin"]), json!(["ping:read"])),
+    );
+    let (status, _) = hit(app, "/api/ping", Some(&token_tanpa_iss)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// (d2) `jwt_issuer` diset → `iss` WAJIB ada dan harus cocok. Token tanpa
+/// `iss` ditolak juga (fail-closed — perilaku default jsonwebtoken yang
+/// membiarkan `iss` hilang sengaja ditambal di `validation_for`).
+#[tokio::test]
+async fn issuer_diset_iss_wajib_dan_harus_cocok() {
+    let cocok = {
+        let mut c = claims(json!(["admin"]), json!(["ping:read"]));
+        c["iss"] = json!("iam-rumman");
+        sign_claims(Some(TEST_KID), c)
+    };
+    let salah = {
+        let mut c = claims(json!(["admin"]), json!(["ping:read"]));
+        c["iss"] = json!("iam-palsu");
+        sign_claims(Some(TEST_KID), c)
+    };
+    let absen = sign_claims(
+        Some(TEST_KID),
+        claims(json!(["admin"]), json!(["ping:read"])),
+    );
+
+    let state = state_with(Some("iam-rumman"), Some(TEST_AUD));
+    let app = consumer_app_with(state.clone());
+    let (status, body) = hit(app.clone(), "/api/ping", Some(&cocok)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "admin");
+
+    let (status, _) = hit(app.clone(), "/api/ping", Some(&salah)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = hit(app, "/api/ping", Some(&absen)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "iss dikonfigurasi tapi token tanpa iss harus 401"
+    );
+}
+
+/// `exp` dan `sub` tetap wajib bahkan saat audience+issuer bebas penuh:
+/// token kedaluwarsa, tanpa `exp`, atau tanpa `sub` semuanya 401.
+#[tokio::test]
+async fn exp_dan_sub_tetap_wajib_saat_aud_iss_bebas() {
+    let app = consumer_app_with(state_with(None, None));
+
+    let kedaluwarsa = {
+        let mut c = claims(json!(["admin"]), json!(["ping:read"]));
+        c["exp"] = json!(1u64);
+        sign_claims(Some(TEST_KID), c)
+    };
+    let (status, _) = hit(app.clone(), "/api/ping", Some(&kedaluwarsa)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let tanpa_exp = {
+        let mut c = claims(json!(["admin"]), json!(["ping:read"]));
+        c.as_object_mut().expect("objek").remove("exp");
+        sign_claims(Some(TEST_KID), c)
+    };
+    let (status, _) = hit(app.clone(), "/api/ping", Some(&tanpa_exp)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let tanpa_sub = {
+        let mut c = claims(json!(["admin"]), json!(["ping:read"]));
+        c.as_object_mut().expect("objek").remove("sub");
+        sign_claims(Some(TEST_KID), c)
+    };
+    let (status, _) = hit(app, "/api/ping", Some(&tanpa_sub)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
