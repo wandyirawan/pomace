@@ -158,3 +158,53 @@ Aturan alur log ekosistem:
 - Jangan duplikat kontrak JWT di service lain; import pomace.
 - Perubahan kontrak di dokumen ini wajib lewat PR dan disepakati, karena
   semua saudara ikut menanggung.
+
+---
+
+## 7. Versioning (semver + MSRV)
+
+Status sekarang pre-1.0 (`0.1.x`): API di bawah dibekukan sebagai kontrak
+1.0, tetapi jaminan semver penuh baru berlaku sejak rilis 1.0 (tiket
+rilis di luar scope fase ini). Sampai tag 1.0 terbit, perlakukan daftar ini
+sebagai "tidak akan diubah diam-diam" — perubahan tetap lewat PR.
+
+**Kontrak publik 1.0** (tidak boleh dihapus/diubah tanda tangannya tanpa
+major bump):
+
+- Crate root: `boot`, `serve`, `Boot`, `Envelope`, `msg_id_header`,
+  `Uuid`, `OffsetDateTime`.
+- Modul: `config`, `telemetry`, `health`, `auth`, `registry`, `redact`,
+  `events` — termasuk `auth::{AuthConfig, AuthState, jwt_middleware, Claims,
+  AuthenticatedUser, has_scope, role_allowed}`, `events::{Envelope,
+  MSG_ID_HEADER, msg_id_header}`, `health::{router, set_ready}`,
+  `registry::{Registry, RouteDef, Verdict, enforce}`,
+  `redact::{Redactor, RedactionConfig, RedactionLevel, RedactionRule,
+  REDACTED}`, `telemetry::{init, LogFormat}`,
+  `config::{required_env, optional_env, env_with_alias, split_list,
+  parsed_env, ConfigError}`.
+- Bukan kontrak: item privat dan item `#[doc(hidden)]` (mis.
+  `auth::fetch_jwks`). Boleh berubah kapan saja.
+
+**Tipe `uuid`/`time`:** pomace me-re-export `pub use uuid::Uuid;` dan
+`pub use time::OffsetDateTime;` di crate root, supaya consumer tidak terikat
+versi crate asalnya. Upgrade `uuid`/`time` dalam major yang sama = minor
+pomace; naik major crate itu = major pomace, kecuali consumer hanya memakai
+tipe lewat re-export pomace (tetap diumumkan sebagai major agar aman).
+
+**MSRV:** `rust-version = "1.85"` di `Cargo.toml` (lantai edition 2024).
+MSRV tidak pernah diturunkan. Menaikkan MSRV hanya boleh di rilis minor
+dengan catatan di release notes, atau major bila digabung breaking change
+lain — tidak pernah diam-diam di patch.
+
+**Semver setelah 1.0:**
+
+- **PATCH** — fix bug/docs/internal; tanpa perubahan API publik, tanpa
+  kenaikan MSRV, tanpa perubahan semantik fail-closed/JWT/envelope.
+- **MINOR** — hanya penambahan: item publik baru, varian baru, field `Boot`
+  baru dengan default (pola resmi `Boot { ..Default::default() }` membuat
+  penambahan field tidak mematahkan consumer yang mengikutinya), upgrade
+  dependency dalam major yang sama.
+- **MAJOR** — menghapus/mengganti nama item publik, mengubah signature atau
+  semantik kontrak (JWT §2, envelope §3, fail-closed registry, redaction
+  §5, urutan `boot()` §4), mengubah bentuk wire envelope, atau menaikkan
+  MSRV/major dependency yang menyentuh tipe publik.

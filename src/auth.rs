@@ -117,6 +117,10 @@ impl AuthState {
 }
 
 /// Ambil JWKS dari IAM.
+///
+/// Helper internal: sengaja `#[doc(hidden)]` — bukan bagian kontrak publik
+/// 1.0. Consumer cukup pakai [`AuthState::from_config`].
+#[doc(hidden)]
 pub async fn fetch_jwks(url: &str) -> anyhow::Result<JwkSet> {
     let response = reqwest::get(url).await.context("Failed to fetch JWKS")?;
     let jwks: JwkSet = response.json().await.context("Failed to parse JWKS")?;

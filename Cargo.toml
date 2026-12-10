@@ -2,6 +2,7 @@
 name = "pomace"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "Rumman service kit — config, telemetry, health, sanca-auth middleware, route registry"
 license = "Apache-2.0"
 

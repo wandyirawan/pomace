@@ -61,8 +61,15 @@ client
 ## Status
 
 Ekstraksi dini dari **sanca** (config, telemetry, health, filosofi registry
-fail-closed) dan **granate** (middleware JWKS + Claims role fleksibel). API
-masih bisa berubah sebelum konsumen pertama (duku) menetap.
+fail-closed) dan **granate** (middleware JWKS + Claims role fleksibel).
+
+Statusnya pre-1.0 (`0.1.x`). Gerbang lama "tunggu konsumen pertama (duku)
+menetap" sudah tidak relevan — duku ditunda dan tidak lagi menggerbang
+pomace. Target 1.0 adalah fase pembekuan API + harness consumer ini,
+disusul tiket rilis tersendiri (di luar scope fase ini). Sampai tag 1.0
+terbit, API publik yang terdaftar di `AGENTS.md` §7 tidak diubah diam-diam,
+tetapi jaminan semver penuh baru berlaku sejak 1.0. MSRV: Rust 1.85
+(edition 2024).
 
 ## Saudara-saudaranya
 
