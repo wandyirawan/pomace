@@ -129,8 +129,10 @@ pub async fn fetch_jwks(url: &str) -> anyhow::Result<JwkSet> {
 
 /// Middleware autentikasi JWT (RS256) dengan JWKS dari IAM.
 ///
-/// Pasang dengan `Extension<Arc<AuthState>>` di state, misalnya:
-/// `axum::middleware::from_fn_with_state(auth_state, pomace::auth::jwt_middleware)`.
+/// Pasang sebagai middleware biasa plus `Extension<Arc<AuthState>>` di
+/// router, misalnya `.layer(axum::middleware::from_fn(pomace::auth::jwt_middleware))`
+/// lalu `.layer(Extension(auth_state))` — signature middleware ini membaca
+/// state dari extension request, bukan dari state `from_fn_with_state`.
 ///
 /// Kalau `kid` tidak ditemukan di JWKS yang di-cache, JWKS di-refresh sekali
 /// lalu dicoba lagi — jadi rotasi key di IAM tidak memaksa restart aplikasi.

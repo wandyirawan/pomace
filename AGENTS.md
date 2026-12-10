@@ -109,14 +109,35 @@ health dulu; sisanya di consumer):
 5. **registry** — daftarkan route + permission di `pomace::registry` sebelum
    route bisa di-hit; route tak terdaftar = tertutup.
 
-Consumer menyusun:
+Consumer menyusun (identik dengan doctest di `boot()`):
 
 ```rust
-let app = pomace::boot(Boot { service: "pome", ..Default::default() })
-    .merge(pome::routes())
-    .layer(axum::middleware::from_fn_with_state(auth, pomace::auth::jwt_middleware));
+use std::sync::Arc;
+use axum::{Extension, Router, http::Method, routing::get};
+
+let _iam_url = pomace::config::required_env("IAM_URL")?; // 1. config
+let auth = Arc::new(AuthState::from_config(AuthConfig::from_env()?).await?); // 4. auth
+let registry = Arc::new(Registry::new(vec![RouteDef::protected(
+    Method::GET, "/api/ping", "ping:read",
+)])); // 5. registry
+
+let app = pomace::boot(pomace::Boot::new("pome").json()) // 2+3. telemetry + health
+    .merge(
+        Router::new()
+            .route("/api/ping", get(|| async { "pong" }))
+            .route_layer(axum::middleware::from_fn(pomace::registry::enforce))
+            .layer(axum::middleware::from_fn(pomace::auth::jwt_middleware))
+            .layer(Extension(auth))
+            .layer(Extension(registry)),
+    );
 pomace::serve("0.0.0.0:4005", app).await?;
 ```
+
+Opsional di `Boot` (default mati, response/log tak berubah saat mati):
+`Boot::new("pome").request_id(true).http_trace(true)` — layer tower-http
+`x-request-id` dan trace HTTP. Registry/auth di contoh di atas hanya
+membungkus route API; health dari `boot()` tetap di luar keduanya supaya
+`/healthz` + `/readyz` bisa dicek tanpa token.
 
 ## 5. Redaksi log (`pomace::redact`)
 

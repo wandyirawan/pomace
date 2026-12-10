@@ -49,6 +49,14 @@ pub struct Boot {
     /// Level redaksi log. Default [`RedactionLevel::Strict`] — fail-closed.
     /// `None` hanya untuk dev; `None` di prod = log bocor.
     pub redaction: RedactionLevel,
+    /// Layer `x-request-id` tower-http: buat `x-request-id` baru bila request
+    /// belum punya, lalu propagasikan ke response. Default **mati** —
+    /// perilaku response/log tidak berubah saat mati.
+    pub request_id: bool,
+    /// Layer trace tower-http (`TraceLayer::new_for_http`): span + event per
+    /// request ke tracing. Default **mati** — perilaku response/log tidak
+    /// berubah saat mati.
+    pub http_trace: bool,
 }
 
 impl Boot {
@@ -68,6 +76,18 @@ impl Boot {
         self.redaction = level;
         self
     }
+
+    /// Nyalakan/matikan layer `x-request-id`. Default mati.
+    pub fn request_id(mut self, enabled: bool) -> Self {
+        self.request_id = enabled;
+        self
+    }
+
+    /// Nyalakan/matikan layer trace HTTP. Default mati.
+    pub fn http_trace(mut self, enabled: bool) -> Self {
+        self.http_trace = enabled;
+        self
+    }
 }
 
 /// Boot service: init telemetry (dengan redaksi otomatis), lalu kembalikan
@@ -75,10 +95,63 @@ impl Boot {
 ///
 /// Consumer meng-merge route sendiri ke hasilnya, memasang `auth::jwt_middleware`
 /// bila butuh identitas, lalu memanggil [`serve`]. Urutan wiring lengkap
-/// (config → telemetry → health → auth → registry) ada di `AGENTS.md` §4.
+/// (config → telemetry → health → auth → registry) ada di `AGENTS.md` §4
+/// dan contoh kompilasi di bawah (`no_run`: butuh IAM sungguhan saat jalan).
+///
+/// ```no_run
+/// use std::sync::Arc;
+///
+/// use axum::{Extension, Router, http::Method, routing::get};
+/// use pomace::{
+///     Boot,
+///     auth::{AuthConfig, AuthState},
+///     registry::{Registry, RouteDef},
+/// };
+///
+/// #[tokio::main]
+/// async fn main() -> anyhow::Result<()> {
+///     // 1. config — fail-fast: env wajib kosong = mati di boot.
+///     let _iam_url = pomace::config::required_env("IAM_URL")?;
+///     // 4. auth — fetch JWKS sekali saat boot (gagal = gagal sekarang).
+///     let auth = Arc::new(AuthState::from_config(AuthConfig::from_env()?).await?);
+///     // 5. registry — route tak terdaftar = tertutup (fail-closed).
+///     let registry = Arc::new(Registry::new(vec![RouteDef::protected(
+///         Method::GET,
+///         "/api/ping",
+///         "ping:read",
+///     )]));
+///
+///     // 2. telemetry + 3. health dipasang boot(); route sendiri di-merge,
+///     // lalu registry + auth hanya membungkus route API (health di luar).
+///     let app = pomace::boot(Boot::new("pome").json())
+///         .merge(
+///             Router::new()
+///                 .route("/api/ping", get(|| async { "pong" }))
+///                 .route_layer(axum::middleware::from_fn(pomace::registry::enforce))
+///                 .layer(axum::middleware::from_fn(pomace::auth::jwt_middleware))
+///                 .layer(Extension(auth))
+///                 .layer(Extension(registry)),
+///         );
+///     pomace::serve("0.0.0.0:4005", app).await
+/// }
+/// ```
 pub fn boot(options: Boot) -> Router {
     telemetry::init(&options.service, options.log_format, options.redaction);
-    health::router()
+
+    let mut router = health::router();
+    if options.http_trace {
+        router = router.layer(tower_http::trace::TraceLayer::new_for_http());
+    }
+    if options.request_id {
+        use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
+        // Urutan penting: SetRequestIdLayer harus paling luar (jalan duluan
+        // saat request masuk) supaya PropagateRequestIdLayer di dalamnya
+        // bisa membaca header yang baru dibuat lalu menyalinnya ke response.
+        router = router
+            .layer(PropagateRequestIdLayer::x_request_id())
+            .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid));
+    }
+    router
 }
 
 /// Serve router di `bind` (mis. `0.0.0.0:4005`) dengan graceful shutdown

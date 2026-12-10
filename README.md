@@ -24,22 +24,47 @@ Isinya hal-hal yang selalu ditulis ulang tiap bikin service baru:
 
 ## Sketsa pemakaian
 
+Wiring lengkapnya — config → telemetry → health → auth → registry — sama
+dengan doctest di `boot()` dan `AGENTS.md` §4:
+
 ```rust
-use pomace::{boot, serve, auth::{AuthConfig, AuthState}};
+use std::sync::Arc;
+
+use axum::{Extension, Router, http::Method, routing::get};
+use pomace::{
+    Boot,
+    auth::{AuthConfig, AuthState},
+    registry::{Registry, RouteDef},
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let auth = AuthState::from_config(AuthConfig::from_env()?).await?;
+    // config fail-fast, auth fetch JWKS sekali saat boot.
+    let _iam_url = pomace::config::required_env("IAM_URL")?;
+    let auth = Arc::new(AuthState::from_config(AuthConfig::from_env()?).await?);
+    let registry = Arc::new(Registry::new(vec![RouteDef::protected(
+        Method::GET,
+        "/api/ping",
+        "ping:read",
+    )]));
 
-    let app = boot(Boot { service: "pome", ..Default::default() })
-        .merge(pome::routes())
-        .layer(axum::middleware::from_fn_with_state(
-            auth, pomace::auth::jwt_middleware,
-        ));
-
-    serve("0.0.0.0:4005", app).await
+    // boot() memasang telemetry + health; registry/auth membungkus route API.
+    let app = pomace::boot(Boot::new("pome").json())
+        .merge(
+            Router::new()
+                .route("/api/ping", get(|| async { "pong" }))
+                .route_layer(axum::middleware::from_fn(pomace::registry::enforce))
+                .layer(axum::middleware::from_fn(pomace::auth::jwt_middleware))
+                .layer(Extension(auth))
+                .layer(Extension(registry)),
+        );
+    pomace::serve("0.0.0.0:4005", app).await
 }
 ```
+
+Opsi DX di `Boot`: `.request_id(true)` dan `.http_trace(true)` menyalakan
+layer tower-http `x-request-id` + trace HTTP di sekeliling router health —
+keduanya **default mati**, dan response/log tidak berubah saat mati.
 
 Emit event (bentuk envelope dari kit, isi `data` milik service):
 
